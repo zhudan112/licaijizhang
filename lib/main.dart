@@ -1,10 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show FontFeature, ImageFilter;
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 
 void main() => runApp(const FinanceBillApp());
 
-// ==================== 色彩与主题（Orbis 暖纸质感） ====================
+const String kRepo = 'zhudan112/licaijizhang';
+const String kReleaseApi = 'https://api.github.com/repos/$kRepo/releases/latest';
+const String kLatestApkUrl =
+    'https://github.com/$kRepo/releases/latest/download/app-release.apk';
+
 class AppColors {
   static const paper = Color(0xFFF6F4EF);
   static const paperDeep = Color(0xFFECE8DF);
@@ -21,12 +30,10 @@ class AppColors {
   static const lossSoft = Color(0xFFD89B95);
   static const lossDeep = Color(0xFF7E332D);
 
-  static const gold = Color(0xFFD8B98A);
   static const glassBlue = Color(0xFFAFC3D9);
   static const glassGray = Color(0xFFB9BDC4);
 }
 
-// ==================== 数据模型 ====================
 class AssetProfit {
   final String name;
   final double amount;
@@ -52,12 +59,9 @@ class DailyProfit {
   String get cnDate => '${date.month}月${date.day}日';
 }
 
-// ==================== 模拟数据（180天） ====================
 class ProfitStore extends ChangeNotifier {
   List<DailyProfit> profits = [];
   bool loading = true;
-
-  DailyProfit? get today => profits.isEmpty ? null : profits.last;
 
   double get monthTotal {
     if (profits.isEmpty) return 0;
@@ -70,7 +74,7 @@ class ProfitStore extends ChangeNotifier {
   Future<void> load() async {
     loading = true;
     notifyListeners();
-    await Future.delayed(const Duration(milliseconds: 350));
+    await Future.delayed(const Duration(milliseconds: 300));
     profits = _mock();
     loading = false;
     notifyListeners();
@@ -93,7 +97,7 @@ class ProfitStore extends ChangeNotifier {
       final rate = amount / 10000;
       final a1 = (amount * 0.58 * 100).round() / 100;
       final a2 = (amount * 0.27 * 100).round() / 100;
-      final a3 = (amount - a1 - a2 * 1.0) * 100;
+      final a3 = ((amount - a1 - a2) * 100).round() / 100;
       list.add(DailyProfit(
         date: date,
         amount: amount,
@@ -101,7 +105,7 @@ class ProfitStore extends ChangeNotifier {
         assets: [
           AssetProfit(name: '稳健理财 A', amount: a1, tag: '固收'),
           AssetProfit(name: '指数基金 B', amount: a2, tag: '权益'),
-          AssetProfit(name: '现金管理 C', amount: (a3.round() / 100), tag: '活期'),
+          AssetProfit(name: '现金管理 C', amount: a3, tag: '活期'),
         ],
       ));
     }
@@ -109,7 +113,6 @@ class ProfitStore extends ChangeNotifier {
   }
 }
 
-// ==================== 主应用 ====================
 class FinanceBillApp extends StatelessWidget {
   const FinanceBillApp({super.key});
 
@@ -139,14 +142,18 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
     with TickerProviderStateMixin {
   final store = ProfitStore();
   int _index = 0;
-  int _tab = 0; // 0 日卡 1 日历架 2 趋势 3 明细
+  int _tab = 0;
   double _dragX = 0;
-  bool _dragging = false;
 
   late AnimationController _ambientCtrl;
   late AnimationController _enterCtrl;
   late Animation<double> _ambient;
   late Animation<double> _enter;
+
+  bool _checkingUpdate = false;
+  bool _downloading = false;
+  double _downloadProgress = 0;
+  String _latestTag = '';
 
   @override
   void initState() {
@@ -166,10 +173,9 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
     store.addListener(_onStore);
     store.load().then((_) {
       if (!mounted) return;
-      setState(() {
-        _index = store.profits.length - 1;
-      });
+      setState(() => _index = store.profits.length - 1);
       _enterCtrl.forward();
+      Future.delayed(const Duration(milliseconds: 900), _autoCheckUpdate);
     });
   }
 
@@ -189,8 +195,139 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
   void _stepCard(int delta) {
     if (store.profits.isEmpty) return;
     final next = (_index + delta).clamp(0, store.profits.length - 1);
-    if (next != _index) {
-      setState(() => _index = next);
+    if (next != _index) setState(() => _index = next);
+  }
+
+  // ==================== 自动检查更新 ====================
+  Future<void> _autoCheckUpdate() async {
+    try {
+      final res = await http.get(
+        Uri.parse(kReleaseApi),
+        headers: {'User-Agent': 'licaijizhang-app'},
+      ).timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) return;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final tag = (data['tag_name'] ?? '').toString();
+      if (tag.isEmpty || !mounted) return;
+      _latestTag = tag;
+      _showUpdateDialog(tag);
+    } catch (_) {
+      // 国内网络偶尔连不上 API 时静默忽略，可点右上角手动检查
+    }
+  }
+
+  Future<void> _manualCheckUpdate() async {
+    if (_checkingUpdate || _downloading) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final res = await http.get(
+        Uri.parse(kReleaseApi),
+        headers: {'User-Agent': 'licaijizhang-app'},
+      ).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final tag = (data['tag_name'] ?? 'latest').toString();
+        _latestTag = tag;
+        if (mounted) _showUpdateDialog(tag);
+      } else {
+        if (mounted) _showUpdateDialog('latest');
+      }
+    } catch (_) {
+      if (mounted) _showUpdateDialog('latest');
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  void _showUpdateDialog(String tag) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.paper,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('发现新版本', style: TextStyle(fontWeight: FontWeight.w800)),
+        content: Text('最新构建：$tag\n\n点击「立即更新」将自动下载 APK 并拉起安装，无需去网页解压。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('稍后', style: TextStyle(color: AppColors.sub)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.ink),
+            onPressed: () {
+              Navigator.pop(ctx);
+              _startDownloadAndInstall();
+            },
+            child: const Text('立即更新'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _startDownloadAndInstall() async {
+    if (_downloading) return;
+    setState(() {
+      _downloading = true;
+      _downloadProgress = 0;
+    });
+
+    final candidates = <String>[
+      kLatestApkUrl,
+      'https://gh-proxy.com/$kLatestApkUrl',
+      'https://ghfast.top/$kLatestApkUrl',
+    ];
+
+    Object? lastError;
+    for (final url in candidates) {
+      try {
+        await _downloadFrom(url);
+        return;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    if (mounted) {
+      setState(() => _downloading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('更新下载失败：$lastError')),
+      );
+    }
+  }
+
+  Future<void> _downloadFrom(String url) async {
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(url));
+      final res = await client.send(req).timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) {
+        throw Exception('HTTP ${res.statusCode}');
+      }
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/app-release.apk');
+      if (await file.exists()) await file.delete();
+
+      final total = res.contentLength ?? 0;
+      var received = 0;
+      final sink = file.openWrite();
+      await for (final chunk in res.stream) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (mounted && total > 0) {
+          setState(() => _downloadProgress = received / total);
+        }
+      }
+      await sink.close();
+
+      if (received < 10000) {
+        throw Exception('下载文件异常');
+      }
+
+      if (mounted) setState(() => _downloading = false);
+      await OpenFilex.open(file.path);
+    } finally {
+      client.close();
     }
   }
 
@@ -200,22 +337,52 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
       backgroundColor: AppColors.paper,
       body: Stack(
         children: [
-          // 背景水印
-          Positioned.fill(
-            child: CustomPaint(painter: _PaperWatermarkPainter()),
-          ),
+          Positioned.fill(child: CustomPaint(painter: _PaperWatermarkPainter())),
           SafeArea(
             child: store.loading || store.profits.isEmpty
                 ? const Center(child: CircularProgressIndicator(color: AppColors.profit))
                 : _buildBody(),
           ),
-          // 右侧悬浮胶囊导航
           if (!store.loading && store.profits.isNotEmpty)
             Positioned(
               right: 12,
               top: 0,
               bottom: 0,
               child: Center(child: _buildFloatingRail()),
+            ),
+          if (_downloading)
+            Positioned.fill(
+              child: Container(
+                color: Colors.black54,
+                child: Center(
+                  child: Container(
+                    width: 260,
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      color: AppColors.paper,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('正在下载更新',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 16),
+                        LinearProgressIndicator(
+                          value: _downloadProgress > 0 ? _downloadProgress : null,
+                          color: AppColors.profit,
+                          backgroundColor: AppColors.line,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          '${(_downloadProgress * 100).clamp(0, 100).toStringAsFixed(0)}%',
+                          style: const TextStyle(fontSize: 13, color: AppColors.sub),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
         ],
       ),
@@ -253,7 +420,7 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '— ${store.profits.length} 天营收记录 · 本月 ${_signed(store.monthTotal)}',
+                    '— ${store.profits.length} 天记录 · 本月 ${_signed(store.monthTotal)}',
                     style: const TextStyle(
                       fontSize: 12,
                       color: AppColors.sub,
@@ -263,7 +430,12 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
                 ],
               ),
               const Spacer(),
-              _roundHeaderBtn(Icons.auto_awesome_outlined),
+              GestureDetector(
+                onTap: _manualCheckUpdate,
+                child: _roundHeaderBtn(
+                  _checkingUpdate ? Icons.sync_rounded : Icons.system_update_alt_rounded,
+                ),
+              ),
               const SizedBox(width: 8),
               _roundHeaderBtn(Icons.search_rounded),
             ],
@@ -306,26 +478,19 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
     );
   }
 
-  // ==================== Tab 0：空间碟架主视图 ====================
   Widget _buildSpatialRack(DailyProfit current) {
     final prev = _index > 0 ? store.profits[_index - 1] : null;
     final prev2 = _index > 1 ? store.profits[_index - 2] : null;
-    final next = _index < store.profits.length - 1
-        ? store.profits[_index + 1]
-        : null;
-    final next2 = _index < store.profits.length - 2
-        ? store.profits[_index + 2]
-        : null;
+    final next = _index < store.profits.length - 1 ? store.profits[_index + 1] : null;
+    final next2 = _index < store.profits.length - 2 ? store.profits[_index + 2] : null;
 
     final dragRatio = (_dragX / 220).clamp(-1.0, 1.0);
     final floatY = (1 - _enter.value) * 36 + math.sin(_ambient.value * math.pi * 2) * 3;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onHorizontalDragStart: (_) => setState(() => _dragging = true),
-      onHorizontalDragUpdate: (d) {
-        setState(() => _dragX += d.delta.dx);
-      },
+      onHorizontalDragStart: (_) {},
+      onHorizontalDragUpdate: (d) => setState(() => _dragX += d.delta.dx),
       onHorizontalDragEnd: (d) {
         final v = d.velocity.pixelsPerSecond.dx;
         if (_dragX < -55 || v < -350) {
@@ -333,15 +498,11 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
         } else if (_dragX > 55 || v > 350) {
           _stepCard(-1);
         }
-        setState(() {
-          _dragX = 0;
-          _dragging = false;
-        });
+        setState(() => _dragX = 0);
       },
       child: Column(
         children: [
           const SizedBox(height: 4),
-          // 顶部磨砂碟架层（前两天/后续叠层）
           SizedBox(
             height: 108,
             child: Stack(
@@ -379,7 +540,6 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
               ],
             ),
           ),
-          // 中间主封面卡片
           Expanded(
             child: Center(
               child: Transform.translate(
@@ -391,15 +551,11 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
                     ..rotateX(0.09 + dragRatio.abs() * 0.04)
                     ..rotateY(-dragRatio * 0.24)
                     ..rotateZ(-dragRatio * 0.03),
-                  child: _RevenueCoverCard(
-                    profit: current,
-                    enterProgress: _enter.value,
-                  ),
+                  child: _RevenueCoverCard(profit: current),
                 ),
               ),
             ),
           ),
-          // 底部磨砂碟架层
           SizedBox(
             height: 92,
             child: Stack(
@@ -437,41 +593,30 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
               ],
             ),
           ),
-          // 底部标题与进度
           Padding(
             padding: const EdgeInsets.fromLTRB(22, 4, 76, 18),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Text(
-                      'LEDGER / ${current.dateKey}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        letterSpacing: 1.2,
-                        color: AppColors.sub,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
+                Text(
+                  'LEDGER / ${current.dateKey}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 1.2,
+                    color: AppColors.sub,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${current.cnDate} · 净营收 ${_signed(current.amount)}',
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.ink,
-                          letterSpacing: -0.4,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
+                Text(
+                  '${current.cnDate} · 净营收 ${_signed(current.amount)}',
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.ink,
+                    letterSpacing: -0.4,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -480,21 +625,14 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
                       .join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.sub,
-                  ),
+                  style: const TextStyle(fontSize: 12, color: AppColors.sub),
                 ),
                 const SizedBox(height: 12),
                 Row(
                   children: [
                     _PulsingRing(color: current.up ? AppColors.profit : AppColors.loss),
                     const SizedBox(width: 8),
-                    Container(
-                      width: 46,
-                      height: 1,
-                      color: AppColors.line,
-                    ),
+                    Container(width: 46, height: 1, color: AppColors.line),
                     const SizedBox(width: 8),
                     Text(
                       '${(_index + 1).toString().padLeft(2, '0')} / ${store.profits.length.toString().padLeft(2, '0')}',
@@ -507,7 +645,7 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
                     const SizedBox(width: 12),
                     const Expanded(
                       child: Text(
-                        '左右滑动切换每日 · 长按/日历展开',
+                        '左右滑动切换每日',
                         style: TextStyle(fontSize: 11, color: AppColors.sub),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -522,13 +660,14 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
     );
   }
 
-  // ==================== Tab 1：日历热力架 ====================
   Widget _buildCalendarRack() {
     final recent = store.profits.length > 70
         ? store.profits.sublist(store.profits.length - 70)
         : store.profits;
-    final positives = recent.where((e) => e.amount > 0).map((e) => e.rate).toList()..sort();
-    final negatives = recent.where((e) => e.amount < 0).map((e) => e.rate.abs()).toList()..sort();
+    final positives =
+        recent.where((e) => e.amount > 0).map((e) => e.rate).toList()..sort();
+    final negatives =
+        recent.where((e) => e.amount < 0).map((e) => e.rate.abs()).toList()..sort();
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 76, 24),
@@ -613,16 +752,6 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
                   );
                 },
               ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  _legendDot(AppColors.profitDeep, '高收益'),
-                  const SizedBox(width: 12),
-                  _legendDot(AppColors.profitSoft, '低收益'),
-                  const SizedBox(width: 12),
-                  _legendDot(AppColors.lossDeep, '亏损'),
-                ],
-              ),
             ],
           ),
         ),
@@ -632,11 +761,10 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
 
   Color _heatColor(DailyProfit p, List<double> pos, List<double> neg) {
     if (p.amount > 0) {
-      final t = _pct(p.rate, pos);
-      return Color.lerp(AppColors.profitSoft, AppColors.profitDeep, t)!;
+      return Color.lerp(AppColors.profitSoft, AppColors.profitDeep, _pct(p.rate, pos))!;
     } else if (p.amount < 0) {
-      final t = _pct(p.rate.abs(), neg);
-      return Color.lerp(AppColors.lossSoft, AppColors.lossDeep, t)!;
+      return Color.lerp(
+          AppColors.lossSoft, AppColors.lossDeep, _pct(p.rate.abs(), neg))!;
     }
     return AppColors.line;
   }
@@ -655,22 +783,6 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
     return (lo / list.length).clamp(0.0, 1.0);
   }
 
-  Widget _legendDot(Color c, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3)),
-        ),
-        const SizedBox(width: 5),
-        Text(label, style: const TextStyle(fontSize: 11, color: AppColors.sub)),
-      ],
-    );
-  }
-
-  // ==================== Tab 2：趋势 ====================
   Widget _buildTrendPanel() {
     final data = store.profits.length > 30
         ? store.profits.sublist(store.profits.length - 30)
@@ -732,7 +844,6 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
     );
   }
 
-  // ==================== Tab 3：明细 ====================
   Widget _buildLedgerPanel(DailyProfit current) {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 76, 24),
@@ -781,10 +892,8 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
                             color: AppColors.paperDeep,
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: Text(
-                            a.tag,
-                            style: const TextStyle(fontSize: 11, color: AppColors.sub),
-                          ),
+                          child: Text(a.tag,
+                              style: const TextStyle(fontSize: 11, color: AppColors.sub)),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -816,7 +925,6 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
     );
   }
 
-  // ==================== 右侧悬浮胶囊导航 ====================
   Widget _buildFloatingRail() {
     final items = [
       (Icons.layers_rounded, '日卡'),
@@ -883,7 +991,6 @@ class _OrbisRevenuePageState extends State<OrbisRevenuePage>
       '${v >= 0 ? '+' : '-'}¥${v.abs().toStringAsFixed(2)}';
 }
 
-// ==================== 3D 磨砂玻璃碟架条 ====================
 class _FrostedSlab extends StatelessWidget {
   final String label;
   final String value;
@@ -938,10 +1045,7 @@ class _FrostedSlab extends StatelessWidget {
                     end: Alignment.bottomRight,
                   ),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: Colors.white.withOpacity(0.85),
-                    width: 1.2,
-                  ),
+                  border: Border.all(color: Colors.white.withOpacity(0.85), width: 1.2),
                   boxShadow: [
                     BoxShadow(
                       color: tint.withOpacity(0.25),
@@ -992,15 +1096,9 @@ class _FrostedSlab extends StatelessWidget {
   }
 }
 
-// ==================== 中央营收封面主卡 ====================
 class _RevenueCoverCard extends StatelessWidget {
   final DailyProfit profit;
-  final double enterProgress;
-
-  const _RevenueCoverCard({
-    required this.profit,
-    required this.enterProgress,
-  });
+  const _RevenueCoverCard({required this.profit});
 
   @override
   Widget build(BuildContext context) {
@@ -1013,7 +1111,6 @@ class _RevenueCoverCard extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // 地面投影
           Positioned(
             bottom: 2,
             child: Container(
@@ -1031,15 +1128,11 @@ class _RevenueCoverCard extends StatelessWidget {
               ),
             ),
           ),
-          // 封面卡本体
           Container(
             decoration: BoxDecoration(
               color: borderColor,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: Colors.white.withOpacity(0.35),
-                width: 1,
-              ),
+              border: Border.all(color: Colors.white.withOpacity(0.35), width: 1),
               boxShadow: [
                 BoxShadow(
                   color: borderColor.withOpacity(0.24),
@@ -1057,7 +1150,6 @@ class _RevenueCoverCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 顶部胶片标识栏
                 Row(
                   children: [
                     Text(
@@ -1082,7 +1174,6 @@ class _RevenueCoverCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 8),
-                // 内部艺术插画区域（呼应 Orbis 的暖色山峦/日升封面）
                 Expanded(
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(8),
@@ -1095,15 +1186,14 @@ class _RevenueCoverCard extends StatelessWidget {
                             seed: profit.date.day + profit.date.month * 31,
                           ),
                         ),
-                        // 内部叠加营收信息
                         Padding(
                           padding: const EdgeInsets.all(14),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 4),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: Colors.black.withOpacity(0.22),
                                   borderRadius: BorderRadius.circular(20),
@@ -1168,24 +1258,6 @@ class _RevenueCoverCard extends StatelessWidget {
                             ],
                           ),
                         ),
-                        // 高光斜纹
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [
-                                    Colors.white.withOpacity(0.22),
-                                    Colors.transparent,
-                                    Colors.black.withOpacity(0.08),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
@@ -1196,10 +1268,7 @@ class _RevenueCoverCard extends StatelessWidget {
                     Container(
                       width: 7,
                       height: 7,
-                      decoration: BoxDecoration(
-                        color: softColor,
-                        shape: BoxShape.circle,
-                      ),
+                      decoration: BoxDecoration(color: softColor, shape: BoxShape.circle),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
@@ -1233,7 +1302,6 @@ class _RevenueCoverCard extends StatelessWidget {
   }
 }
 
-// ==================== 封面抽象插画（山峦/日升/波浪） ====================
 class _CoverArtPainter extends CustomPainter {
   final bool up;
   final int seed;
@@ -1241,7 +1309,6 @@ class _CoverArtPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 底色：暖棕/米沙（Orbis 同款大地色系）
     final bg = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
@@ -1252,12 +1319,13 @@ class _CoverArtPainter extends CustomPainter {
       ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
     canvas.drawRect(Offset.zero & size, bg);
 
-    // 太阳/月亮圆
     final sunCenter = Offset(size.width * 0.66, size.height * 0.36);
-    final sunPaint = Paint()..color = const Color(0xFFF3D9B1).withOpacity(0.92);
-    canvas.drawCircle(sunCenter, size.width * 0.21, sunPaint);
+    canvas.drawCircle(
+      sunCenter,
+      size.width * 0.21,
+      Paint()..color = const Color(0xFFF3D9B1).withOpacity(0.92),
+    );
 
-    // 远山波浪
     final hill1 = Path()
       ..moveTo(0, size.height * 0.62)
       ..quadraticBezierTo(
@@ -1272,7 +1340,6 @@ class _CoverArtPainter extends CustomPainter {
       Paint()..color = up ? const Color(0xFFB58A68) : const Color(0xFF9A6A63),
     );
 
-    // 近山波浪
     final hill2 = Path()
       ..moveTo(0, size.height * 0.76)
       ..quadraticBezierTo(
@@ -1287,7 +1354,6 @@ class _CoverArtPainter extends CustomPainter {
       Paint()..color = up ? const Color(0xFFD2A77E) : const Color(0xFFBA857B),
     );
 
-    // 中心细阶梯纹理（呼应参考图正中间竖条）
     final stepPaint = Paint()
       ..color = Colors.white.withOpacity(0.22)
       ..strokeWidth = 1.5;
@@ -1307,7 +1373,6 @@ class _CoverArtPainter extends CustomPainter {
       old.up != up || old.seed != seed;
 }
 
-// ==================== 趋势平滑曲线 ====================
 class _SmoothTrendPainter extends CustomPainter {
   final List<double> values;
   final Color color;
@@ -1323,7 +1388,6 @@ class _SmoothTrendPainter extends CustomPainter {
         values.length == 1 ? size.width / 2 : i / (values.length - 1) * size.width;
     double y(double v) => size.height - ((v - minV) / range) * (size.height - 16) - 8;
 
-    // 零线
     if (minV < 0 && maxV > 0) {
       final zy = y(0);
       canvas.drawLine(
@@ -1368,16 +1432,6 @@ class _SmoothTrendPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round,
     );
-
-    // 末点发光圆
-    final lastX = x(values.length - 1);
-    final lastY = y(values.last);
-    canvas.drawCircle(
-      Offset(lastX, lastY),
-      6,
-      Paint()..color = color.withOpacity(0.22),
-    );
-    canvas.drawCircle(Offset(lastX, lastY), 3.2, Paint()..color = color);
   }
 
   @override
@@ -1385,7 +1439,6 @@ class _SmoothTrendPainter extends CustomPainter {
       old.values != values || old.color != color;
 }
 
-// ==================== 背景暖纸水印图案 ====================
 class _PaperWatermarkPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
@@ -1423,7 +1476,6 @@ class _PaperWatermarkPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-// ==================== 呼吸环 ====================
 class _PulsingRing extends StatefulWidget {
   final Color color;
   const _PulsingRing({required this.color});
@@ -1438,10 +1490,8 @@ class _PulsingRingState extends State<_PulsingRing>
   @override
   void initState() {
     super.initState();
-    ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..repeat();
+    ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
+      ..repeat();
   }
 
   @override
@@ -1454,15 +1504,13 @@ class _PulsingRingState extends State<_PulsingRing>
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: ctrl,
-      builder: (context, _) {
-        return Transform.rotate(
-          angle: ctrl.value * math.pi * 2,
-          child: CustomPaint(
-            size: const Size(14, 14),
-            painter: _RingPainter(color: widget.color),
-          ),
-        );
-      },
+      builder: (_, __) => Transform.rotate(
+        angle: ctrl.value * math.pi * 2,
+        child: CustomPaint(
+          size: const Size(14, 14),
+          painter: _RingPainter(color: widget.color),
+        ),
+      ),
     );
   }
 }

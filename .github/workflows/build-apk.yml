@@ -5,17 +5,22 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
 
-      - name: Generate Android project
+      - name: Generate Android project & configure
         run: |
           cp pubspec.yaml /tmp/pubspec.yaml
           cp lib/main.dart /tmp/main.dart
@@ -23,14 +28,38 @@ jobs:
           cp /tmp/pubspec.yaml pubspec.yaml
           cp /tmp/main.dart lib/main.dart
 
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perm = '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+          if perm not in s:
+              s = s.replace('<application', perm + '\n    <application', 1)
+          s = s.replace('android:label="finance_bill_app"', 'android:label="理财账单"')
+          open(p, 'w').write(s)
+          PY
+
+          if [ ! -f android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore android/debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add android/debug.keystore
+            git commit -m "chore: fix signing keystore [skip ci]" || true
+            git push origin HEAD:main || true
+          fi
+          mkdir -p ~/.android
+          cp android/debug.keystore ~/.android/debug.keystore
+
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build APK
         run: flutter build apk --release
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          tag_name: build-${{ github.run_number }}
+          name: 理财账单 build-${{ github.run_number }}
+          body: 自动构建 APK，App 内可直接检测更新并安装。
+          files: build/app/outputs/flutter-apk/app-release.apk
+          make_latest: true

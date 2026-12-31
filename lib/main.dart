@@ -1,35 +1,37 @@
 import 'dart:math' as math;
-import 'dart:ui' show FontFeature;
+import 'dart:ui' show FontFeature, ImageFilter;
 import 'package:flutter/material.dart';
 
 void main() => runApp(const FinanceBillApp());
 
+// ==================== 色彩与主题（Orbis 暖纸质感） ====================
 class AppColors {
-  static const profit = Color(0xFF2D9F6A);
-  static const profitLight = Color(0xFFA7D7B8);
-  static const profitDark = Color(0xFF1A6B47);
-  static const loss = Color(0xFFD97A7A);
-  static const lossLight = Color(0xFFE8B4B4);
-  static const lossDark = Color(0xFF8F2A2A);
-  static const neutral = Color(0xFFE5E7EB);
-  static const textPrimary = Color(0xFF111827);
-  static const textSecondary = Color(0xFF6B7280);
-  static const background = Color(0xFFF9FAFB);
+  static const paper = Color(0xFFF6F4EF);
+  static const paperDeep = Color(0xFFECE8DF);
   static const card = Color(0xFFFFFFFF);
+  static const ink = Color(0xFF1B1D21);
+  static const sub = Color(0xFF74777F);
+  static const line = Color(0xFFE4E0D6);
+
+  static const profit = Color(0xFF2F7D62);
+  static const profitSoft = Color(0xFF7FAE9B);
+  static const profitDeep = Color(0xFF1E5542);
+
+  static const loss = Color(0xFFB4564E);
+  static const lossSoft = Color(0xFFD89B95);
+  static const lossDeep = Color(0xFF7E332D);
+
+  static const gold = Color(0xFFD8B98A);
+  static const glassBlue = Color(0xFFAFC3D9);
+  static const glassGray = Color(0xFFB9BDC4);
 }
 
-class Motion {
-  static const numberRoll = Duration(milliseconds: 500);
-  static const calendarPulse = Duration(milliseconds: 250);
-  static const calendarDelay = Duration(milliseconds: 100);
-  static const detailSheet = Duration(milliseconds: 150);
-  static const easeOutCubic = Curves.easeOutCubic;
-}
-
+// ==================== 数据模型 ====================
 class AssetProfit {
   final String name;
   final double amount;
-  const AssetProfit({required this.name, required this.amount});
+  final String tag;
+  const AssetProfit({required this.name, required this.amount, required this.tag});
 }
 
 class DailyProfit {
@@ -41,21 +43,25 @@ class DailyProfit {
     required this.date,
     required this.amount,
     required this.rate,
-    this.assets = const [],
+    required this.assets,
   });
+
+  bool get up => amount >= 0;
+  String get dateKey =>
+      '${date.year}.${date.month.toString().padLeft(2, '0')}.${date.day.toString().padLeft(2, '0')}';
+  String get cnDate => '${date.month}月${date.day}日';
 }
 
-class ProfitProvider extends ChangeNotifier {
+// ==================== 模拟数据（180天） ====================
+class ProfitStore extends ChangeNotifier {
   List<DailyProfit> profits = [];
   bool loading = true;
-  String? error;
 
   DailyProfit? get today => profits.isEmpty ? null : profits.last;
-  double get yesterdayAmount =>
-      profits.length < 2 ? 0 : profits[profits.length - 2].amount;
 
   double get monthTotal {
-    final now = DateTime.now();
+    if (profits.isEmpty) return 0;
+    final now = profits.last.date;
     return profits
         .where((p) => p.date.year == now.year && p.date.month == now.month)
         .fold(0.0, (s, p) => s + p.amount);
@@ -63,14 +69,9 @@ class ProfitProvider extends ChangeNotifier {
 
   Future<void> load() async {
     loading = true;
-    error = null;
     notifyListeners();
-    await Future.delayed(const Duration(milliseconds: 400));
-    try {
-      profits = _mock();
-    } catch (e) {
-      error = '加载失败：$e';
-    }
+    await Future.delayed(const Duration(milliseconds: 350));
+    profits = _mock();
     loading = false;
     notifyListeners();
   }
@@ -87,16 +88,20 @@ class ProfitProvider extends ChangeNotifier {
     final list = <DailyProfit>[];
     for (var i = 0; i <= 180; i++) {
       final date = start.add(Duration(days: i));
-      final base = rnd() * 200 - 60;
+      final base = rnd() * 220 - 65;
       final amount = (base * 100).round() / 100;
       final rate = amount / 10000;
+      final a1 = (amount * 0.58 * 100).round() / 100;
+      final a2 = (amount * 0.27 * 100).round() / 100;
+      final a3 = (amount - a1 - a2 * 1.0) * 100;
       list.add(DailyProfit(
         date: date,
         amount: amount,
         rate: rate,
         assets: [
-          AssetProfit(name: '稳健理财A', amount: (amount * 0.6 * 100).round() / 100),
-          AssetProfit(name: '指数基金B', amount: (amount * 0.4 * 100).round() / 100),
+          AssetProfit(name: '稳健理财 A', amount: a1, tag: '固收'),
+          AssetProfit(name: '指数基金 B', amount: a2, tag: '权益'),
+          AssetProfit(name: '现金管理 C', amount: (a3.round() / 100), tag: '活期'),
         ],
       ));
     }
@@ -104,326 +109,1209 @@ class ProfitProvider extends ChangeNotifier {
   }
 }
 
-class TodayProfitCard extends StatelessWidget {
-  final DailyProfit? today;
-  final double monthTotal;
-  final double yesterdayAmount;
-  const TodayProfitCard({
-    super.key,
-    required this.today,
-    required this.monthTotal,
-    required this.yesterdayAmount,
-  });
+// ==================== 主应用 ====================
+class FinanceBillApp extends StatelessWidget {
+  const FinanceBillApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final amount = today?.amount ?? 0;
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
+    return MaterialApp(
+      title: '每日营收',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        scaffoldBackgroundColor: AppColors.paper,
+        fontFamilyFallback: const ['PingFang SC', 'Noto Sans SC'],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Text('今日收益',
-                  style: TextStyle(fontSize: 14, color: AppColors.textSecondary)),
-              const Spacer(),
-              _TrendChip(amount: amount),
-            ],
-          ),
-          const SizedBox(height: 12),
-          TweenAnimationBuilder<double>(
-            tween: Tween(begin: 0, end: amount),
-            duration: Motion.numberRoll,
-            curve: Motion.easeOutCubic,
-            builder: (context, value, _) {
-              final sign = value >= 0 ? '+' : '-';
-              final color = value >= 0 ? AppColors.profit : AppColors.loss;
-              return Text(
-                '$sign¥${value.abs().toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontSize: 40,
-                  fontWeight: FontWeight.w700,
-                  color: color,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              _SubInfo(label: '昨日', amount: yesterdayAmount),
-              const SizedBox(width: 24),
-              _SubInfo(label: '本月累计', amount: monthTotal),
-            ],
-          ),
-        ],
-      ),
+      home: const OrbisRevenuePage(),
     );
   }
 }
 
-class _TrendChip extends StatelessWidget {
-  final double amount;
-  const _TrendChip({required this.amount});
-  @override
-  Widget build(BuildContext context) {
-    final up = amount >= 0;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: (up ? AppColors.profit : AppColors.loss).withOpacity(0.1),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        up ? '▲ 盈利' : '▼ 亏损',
-        style: TextStyle(
-          fontSize: 12,
-          color: up ? AppColors.profit : AppColors.loss,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-class _SubInfo extends StatelessWidget {
-  final String label;
-  final double amount;
-  const _SubInfo({required this.label, required this.amount});
-  @override
-  Widget build(BuildContext context) {
-    final color = amount >= 0 ? AppColors.profit : AppColors.loss;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label,
-            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-        const SizedBox(height: 2),
-        Text(
-          '${amount >= 0 ? '+' : '-'}¥${amount.abs().toStringAsFixed(2)}',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w600,
-            color: color,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class ProfitCalendarHeatmap extends StatefulWidget {
-  final List<DailyProfit> profits;
-  final void Function(DailyProfit)? onTap;
-  const ProfitCalendarHeatmap({super.key, required this.profits, this.onTap});
+class OrbisRevenuePage extends StatefulWidget {
+  const OrbisRevenuePage({super.key});
 
   @override
-  State<ProfitCalendarHeatmap> createState() => _ProfitCalendarHeatmapState();
+  State<OrbisRevenuePage> createState() => _OrbisRevenuePageState();
 }
 
-class _ProfitCalendarHeatmapState extends State<ProfitCalendarHeatmap>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _pulseCtrl;
-  late Animation<double> _pulse;
-  bool _pulsed = false;
-  late DateTime _today;
+class _OrbisRevenuePageState extends State<OrbisRevenuePage>
+    with TickerProviderStateMixin {
+  final store = ProfitStore();
+  int _index = 0;
+  int _tab = 0; // 0 日卡 1 日历架 2 趋势 3 明细
+  double _dragX = 0;
+  bool _dragging = false;
+
+  late AnimationController _ambientCtrl;
+  late AnimationController _enterCtrl;
+  late Animation<double> _ambient;
+  late Animation<double> _enter;
 
   @override
   void initState() {
     super.initState();
-    _today = DateTime.now();
-    _pulseCtrl = AnimationController(vsync: this, duration: Motion.calendarPulse);
-    _pulse = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.08), weight: 50),
-      TweenSequenceItem(tween: Tween(begin: 1.08, end: 1.0), weight: 50),
-    ]).animate(CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeOut));
-    _schedulePulse();
+    _ambientCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 5),
+    )..repeat(reverse: true);
+    _ambient = CurvedAnimation(parent: _ambientCtrl, curve: Curves.easeInOut);
+
+    _enterCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    _enter = CurvedAnimation(parent: _enterCtrl, curve: Curves.easeOutCubic);
+
+    store.addListener(_onStore);
+    store.load().then((_) {
+      if (!mounted) return;
+      setState(() {
+        _index = store.profits.length - 1;
+      });
+      _enterCtrl.forward();
+    });
   }
 
-  void _schedulePulse() {
-    if (_pulsed) return;
-    _pulsed = true;
-    Future.delayed(Motion.calendarDelay, () {
-      if (mounted) _pulseCtrl.forward();
-    });
+  void _onStore() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _pulseCtrl.dispose();
+    store.removeListener(_onStore);
+    store.dispose();
+    _ambientCtrl.dispose();
+    _enterCtrl.dispose();
     super.dispose();
+  }
+
+  void _stepCard(int delta) {
+    if (store.profits.isEmpty) return;
+    final next = (_index + delta).clamp(0, store.profits.length - 1);
+    if (next != _index) {
+      setState(() => _index = next);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final cutoff = _today.subtract(const Duration(days: 180));
-    final recent = widget.profits.where((p) => p.date.isAfter(cutoff)).toList()
-      ..sort((a, b) => a.date.compareTo(b.date));
-    if (recent.isEmpty) {
-      return const SizedBox(height: 120, child: Center(child: Text('暂无数据')));
-    }
+    return Scaffold(
+      backgroundColor: AppColors.paper,
+      body: Stack(
+        children: [
+          // 背景水印
+          Positioned.fill(
+            child: CustomPaint(painter: _PaperWatermarkPainter()),
+          ),
+          SafeArea(
+            child: store.loading || store.profits.isEmpty
+                ? const Center(child: CircularProgressIndicator(color: AppColors.profit))
+                : _buildBody(),
+          ),
+          // 右侧悬浮胶囊导航
+          if (!store.loading && store.profits.isNotEmpty)
+            Positioned(
+              right: 12,
+              top: 0,
+              bottom: 0,
+              child: Center(child: _buildFloatingRail()),
+            ),
+        ],
+      ),
+    );
+  }
 
-    final colorMap = _buildPercentileMap(recent);
-    final leadingBlank = recent.first.date.weekday - 1;
-    final todayKey = _dateKey(_today);
-
+  Widget _buildBody() {
+    final current = store.profits[_index];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('收益日历',
-            style: TextStyle(fontSize: 14, color: AppColors.textSecondary)),
-        const SizedBox(height: 12),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            const spacing = 4.0;
-            final cellSize = (constraints.maxWidth - spacing * 6) / 7;
-            final cells = <Widget>[];
-            for (var i = 0; i < leadingBlank; i++) {
-              cells.add(SizedBox(width: cellSize, height: cellSize));
-            }
-            for (final p in recent) {
-              final isToday = _dateKey(p.date) == todayKey;
-              final color = colorMap[DateTime(p.date.year, p.date.month, p.date.day)] ??
-                  AppColors.neutral;
-              final cell = GestureDetector(
-                onTap: () => widget.onTap?.call(p),
-                child: Container(
-                  width: cellSize,
-                  height: cellSize,
-                  decoration: BoxDecoration(
-                    color: color,
-                    borderRadius: BorderRadius.circular(3),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text(
+                        '每日营收',
+                        style: TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.ink,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(Icons.keyboard_arrow_down,
+                          size: 20, color: AppColors.ink.withOpacity(0.7)),
+                    ],
                   ),
-                ),
-              );
-              cells.add(isToday ? ScaleTransition(scale: _pulse, child: cell) : cell);
-            }
-            return Wrap(spacing: spacing, runSpacing: spacing, children: cells);
-          },
+                  const SizedBox(height: 4),
+                  Text(
+                    '— ${store.profits.length} 天营收记录 · 本月 ${_signed(store.monthTotal)}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.sub,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              _roundHeaderBtn(Icons.auto_awesome_outlined),
+              const SizedBox(width: 8),
+              _roundHeaderBtn(Icons.search_rounded),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 280),
+            child: _tab == 0
+                ? _buildSpatialRack(current)
+                : _tab == 1
+                    ? _buildCalendarRack()
+                    : _tab == 2
+                        ? _buildTrendPanel()
+                        : _buildLedgerPanel(current),
+          ),
         ),
       ],
     );
   }
 
-  String _dateKey(DateTime d) =>
-      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
-  Map<DateTime, Color> _buildPercentileMap(List<DailyProfit> data) {
-    final map = <DateTime, Color>{};
-    final positives =
-        data.where((p) => p.amount > 0).map((p) => p.rate).toList()..sort();
-    final negatives = data
-        .where((p) => p.amount < 0)
-        .map((p) => p.rate.abs())
-        .toList()
-      ..sort();
-    for (final p in data) {
-      final d = DateTime(p.date.year, p.date.month, p.date.day);
-      if (p.amount > 0) {
-        map[d] = Color.lerp(
-            AppColors.profitLight, AppColors.profitDark, _percentile(p.rate, positives))!;
-      } else if (p.amount < 0) {
-        map[d] = Color.lerp(AppColors.lossLight, AppColors.lossDark,
-            _percentile(p.rate.abs(), negatives))!;
-      } else {
-        map[d] = AppColors.neutral;
-      }
-    }
-    return map;
+  Widget _roundHeaderBtn(IconData icon) {
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.82),
+        shape: BoxShape.circle,
+        border: Border.all(color: AppColors.line),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Icon(icon, size: 19, color: AppColors.ink),
+    );
   }
 
-  double _percentile(double v, List<double> sorted) {
-    if (sorted.isEmpty) return 0.5;
-    var lo = 0, hi = sorted.length - 1;
+  // ==================== Tab 0：空间碟架主视图 ====================
+  Widget _buildSpatialRack(DailyProfit current) {
+    final prev = _index > 0 ? store.profits[_index - 1] : null;
+    final prev2 = _index > 1 ? store.profits[_index - 2] : null;
+    final next = _index < store.profits.length - 1
+        ? store.profits[_index + 1]
+        : null;
+    final next2 = _index < store.profits.length - 2
+        ? store.profits[_index + 2]
+        : null;
+
+    final dragRatio = (_dragX / 220).clamp(-1.0, 1.0);
+    final floatY = (1 - _enter.value) * 36 + math.sin(_ambient.value * math.pi * 2) * 3;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: (_) => setState(() => _dragging = true),
+      onHorizontalDragUpdate: (d) {
+        setState(() => _dragX += d.delta.dx);
+      },
+      onHorizontalDragEnd: (d) {
+        final v = d.velocity.pixelsPerSecond.dx;
+        if (_dragX < -55 || v < -350) {
+          _stepCard(1);
+        } else if (_dragX > 55 || v > 350) {
+          _stepCard(-1);
+        }
+        setState(() {
+          _dragX = 0;
+          _dragging = false;
+        });
+      },
+      child: Column(
+        children: [
+          const SizedBox(height: 4),
+          // 顶部磨砂碟架层（前两天/后续叠层）
+          SizedBox(
+            height: 108,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (prev2 != null)
+                  Positioned(
+                    top: 6,
+                    child: _FrostedSlab(
+                      label: '前日 · ${prev2.cnDate}',
+                      value: _signed(prev2.amount),
+                      width: 245,
+                      height: 26,
+                      tint: AppColors.glassBlue,
+                      angleX: 1.16,
+                      angleZ: -0.06,
+                      shift: dragRatio * 16,
+                    ),
+                  ),
+                if (prev != null)
+                  Positioned(
+                    top: 34,
+                    child: _FrostedSlab(
+                      label: '昨日 · ${prev.cnDate}',
+                      value: _signed(prev.amount),
+                      width: 280,
+                      height: 32,
+                      tint: prev.up ? AppColors.profitSoft : AppColors.lossSoft,
+                      angleX: 1.12,
+                      angleZ: -0.03,
+                      shift: dragRatio * 24,
+                      onTap: () => _stepCard(-1),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          // 中间主封面卡片
+          Expanded(
+            child: Center(
+              child: Transform.translate(
+                offset: Offset(dragRatio * 18, floatY),
+                child: Transform(
+                  alignment: Alignment.center,
+                  transform: Matrix4.identity()
+                    ..setEntry(3, 2, 0.0012)
+                    ..rotateX(0.09 + dragRatio.abs() * 0.04)
+                    ..rotateY(-dragRatio * 0.24)
+                    ..rotateZ(-dragRatio * 0.03),
+                  child: _RevenueCoverCard(
+                    profit: current,
+                    enterProgress: _enter.value,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          // 底部磨砂碟架层
+          SizedBox(
+            height: 92,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (next != null)
+                  Positioned(
+                    top: 16,
+                    child: _FrostedSlab(
+                      label: '次日 · ${next.cnDate}',
+                      value: _signed(next.amount),
+                      width: 280,
+                      height: 30,
+                      tint: next.up ? AppColors.glassBlue : AppColors.lossSoft,
+                      angleX: -1.12,
+                      angleZ: 0.03,
+                      shift: -dragRatio * 24,
+                      onTap: () => _stepCard(1),
+                    ),
+                  ),
+                if (next2 != null)
+                  Positioned(
+                    top: 48,
+                    child: _FrostedSlab(
+                      label: '后日 · ${next2.cnDate}',
+                      value: _signed(next2.amount),
+                      width: 240,
+                      height: 24,
+                      tint: AppColors.glassGray,
+                      angleX: -1.16,
+                      angleZ: 0.05,
+                      shift: -dragRatio * 16,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          // 底部标题与进度
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 4, 76, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'LEDGER / ${current.dateKey}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        letterSpacing: 1.2,
+                        color: AppColors.sub,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${current.cnDate} · 净营收 ${_signed(current.amount)}',
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.ink,
+                          letterSpacing: -0.4,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  current.assets
+                      .map((a) => '${a.name} ${_signed(a.amount)}')
+                      .join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.sub,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    _PulsingRing(color: current.up ? AppColors.profit : AppColors.loss),
+                    const SizedBox(width: 8),
+                    Container(
+                      width: 46,
+                      height: 1,
+                      color: AppColors.line,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${(_index + 1).toString().padLeft(2, '0')} / ${store.profits.length.toString().padLeft(2, '0')}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.sub,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        '左右滑动切换每日 · 长按/日历展开',
+                        style: TextStyle(fontSize: 11, color: AppColors.sub),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ==================== Tab 1：日历热力架 ====================
+  Widget _buildCalendarRack() {
+    final recent = store.profits.length > 70
+        ? store.profits.sublist(store.profits.length - 70)
+        : store.profits;
+    final positives = recent.where((e) => e.amount > 0).map((e) => e.rate).toList()..sort();
+    final negatives = recent.where((e) => e.amount < 0).map((e) => e.rate.abs()).toList()..sort();
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 76, 24),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.88),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.05),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'DAILY RACK / 收益日历架',
+                style: TextStyle(
+                  fontSize: 11,
+                  letterSpacing: 1.1,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.sub,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                '近 70 天营收热力',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.ink,
+                ),
+              ),
+              const SizedBox(height: 14),
+              LayoutBuilder(
+                builder: (context, c) {
+                  const gap = 6.0;
+                  final size = (c.maxWidth - gap * 6) / 7;
+                  return Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: recent.map((p) {
+                      final color = _heatColor(p, positives, negatives);
+                      final selected = p.dateKey == store.profits[_index].dateKey;
+                      return GestureDetector(
+                        onTap: () {
+                          final idx = store.profits.indexOf(p);
+                          if (idx >= 0) {
+                            setState(() {
+                              _index = idx;
+                              _tab = 0;
+                            });
+                          }
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          width: size,
+                          height: size,
+                          decoration: BoxDecoration(
+                            color: color,
+                            borderRadius: BorderRadius.circular(6),
+                            border: selected
+                                ? Border.all(color: AppColors.ink, width: 2)
+                                : Border.all(color: Colors.white.withOpacity(0.65)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: color.withOpacity(0.28),
+                                blurRadius: selected ? 8 : 3,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  _legendDot(AppColors.profitDeep, '高收益'),
+                  const SizedBox(width: 12),
+                  _legendDot(AppColors.profitSoft, '低收益'),
+                  const SizedBox(width: 12),
+                  _legendDot(AppColors.lossDeep, '亏损'),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Color _heatColor(DailyProfit p, List<double> pos, List<double> neg) {
+    if (p.amount > 0) {
+      final t = _pct(p.rate, pos);
+      return Color.lerp(AppColors.profitSoft, AppColors.profitDeep, t)!;
+    } else if (p.amount < 0) {
+      final t = _pct(p.rate.abs(), neg);
+      return Color.lerp(AppColors.lossSoft, AppColors.lossDeep, t)!;
+    }
+    return AppColors.line;
+  }
+
+  double _pct(double v, List<double> list) {
+    if (list.isEmpty) return 0.5;
+    var lo = 0, hi = list.length - 1;
     while (lo <= hi) {
       final mid = (lo + hi) ~/ 2;
-      if (sorted[mid] < v) {
+      if (list[mid] < v) {
         lo = mid + 1;
       } else {
         hi = mid - 1;
       }
     }
-    return (lo / sorted.length).clamp(0.0, 1.0);
+    return (lo / list.length).clamp(0.0, 1.0);
   }
-}
 
-enum TrendPeriod { week, month, year }
+  Widget _legendDot(Color c, String label) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3)),
+        ),
+        const SizedBox(width: 5),
+        Text(label, style: const TextStyle(fontSize: 11, color: AppColors.sub)),
+      ],
+    );
+  }
 
-class ProfitTrendChart extends StatefulWidget {
-  final List<DailyProfit> profits;
-  const ProfitTrendChart({super.key, required this.profits});
-  @override
-  State<ProfitTrendChart> createState() => _ProfitTrendChartState();
-}
-
-class _ProfitTrendChartState extends State<ProfitTrendChart> {
-  TrendPeriod _period = TrendPeriod.month;
-
-  @override
-  Widget build(BuildContext context) {
-    final data = _slice(widget.profits, _period);
+  // ==================== Tab 2：趋势 ====================
+  Widget _buildTrendPanel() {
+    final data = store.profits.length > 30
+        ? store.profits.sublist(store.profits.length - 30)
+        : store.profits;
     final values = data.map((e) => e.amount).toList();
     final total = values.fold(0.0, (s, v) => s + v);
-    final lineColor = total >= 0 ? AppColors.profit : AppColors.loss;
+    final color = total >= 0 ? AppColors.profit : AppColors.loss;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 76, 24),
       children: [
-        Row(
-          children: [
-            const Text('收益趋势',
-                style: TextStyle(fontSize: 14, color: AppColors.textSecondary)),
-            const Spacer(),
-            _PeriodToggle(
-              period: _period,
-              onChanged: (p) => setState(() => _period = p),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        SizedBox(
-          height: 180,
-          child: values.isEmpty
-              ? const Center(child: Text('暂无数据'))
-              : CustomPaint(
-                  painter: _TrendPainter(values: values, lineColor: lineColor),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.9),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.05),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'TREND / 近30日营收曲线',
+                style: TextStyle(
+                  fontSize: 11,
+                  letterSpacing: 1.1,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.sub,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '区间累计 ${_signed(total)}',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 190,
+                child: CustomPaint(
+                  painter: _SmoothTrendPainter(values: values, color: color),
                   child: const SizedBox.expand(),
                 ),
+              ),
+            ],
+          ),
         ),
       ],
     );
   }
 
-  List<DailyProfit> _slice(List<DailyProfit> all, TrendPeriod p) {
-    final now = DateTime.now();
-    final cutoff = switch (p) {
-      TrendPeriod.week => now.subtract(const Duration(days: 7)),
-      TrendPeriod.month => now.subtract(const Duration(days: 30)),
-      TrendPeriod.year => now.subtract(const Duration(days: 365)),
-    };
-    return all.where((d) => d.date.isAfter(cutoff)).toList()
-      ..sort((a, b) => a.date.compareTo(b.date));
+  // ==================== Tab 3：明细 ====================
+  Widget _buildLedgerPanel(DailyProfit current) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 76, 24),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.9),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'DETAIL / ${current.dateKey}',
+                style: const TextStyle(
+                  fontSize: 11,
+                  letterSpacing: 1.1,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.sub,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _signed(current.amount),
+                style: TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.w800,
+                  color: current.up ? AppColors.profit : AppColors.loss,
+                ),
+              ),
+              Text(
+                '当日收益率 ${(current.rate * 100).toStringAsFixed(2)}%',
+                style: const TextStyle(fontSize: 12, color: AppColors.sub),
+              ),
+              const SizedBox(height: 16),
+              const Divider(color: AppColors.line),
+              ...current.assets.map((a) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: AppColors.paperDeep,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            a.tag,
+                            style: const TextStyle(fontSize: 11, color: AppColors.sub),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            a.name,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          _signed(a.amount),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: a.amount >= 0 ? AppColors.profit : AppColors.loss,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  )),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ==================== 右侧悬浮胶囊导航 ====================
+  Widget _buildFloatingRail() {
+    final items = [
+      (Icons.layers_rounded, '日卡'),
+      (Icons.grid_view_rounded, '日历'),
+      (Icons.show_chart_rounded, '趋势'),
+      (Icons.receipt_long_rounded, '明细'),
+    ];
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.84),
+        borderRadius: BorderRadius.circular(32),
+        border: Border.all(color: Colors.white),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.08),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(items.length, (i) {
+          final active = _tab == i;
+          return GestureDetector(
+            onTap: () => setState(() => _tab = i),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+              child: Column(
+                children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: active ? AppColors.ink : Colors.transparent,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      items[i].$1,
+                      size: 18,
+                      color: active ? Colors.white : AppColors.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    items[i].$2,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      color: active ? AppColors.ink : AppColors.sub,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  String _signed(double v) =>
+      '${v >= 0 ? '+' : '-'}¥${v.abs().toStringAsFixed(2)}';
+}
+
+// ==================== 3D 磨砂玻璃碟架条 ====================
+class _FrostedSlab extends StatelessWidget {
+  final String label;
+  final String value;
+  final double width;
+  final double height;
+  final Color tint;
+  final double angleX;
+  final double angleZ;
+  final double shift;
+  final VoidCallback? onTap;
+
+  const _FrostedSlab({
+    required this.label,
+    required this.value,
+    required this.width,
+    required this.height,
+    required this.tint,
+    required this.angleX,
+    required this.angleZ,
+    this.shift = 0,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Transform.translate(
+        offset: Offset(shift, 0),
+        child: Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.identity()
+            ..setEntry(3, 2, 0.0011)
+            ..rotateX(angleX)
+            ..rotateZ(angleZ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+              child: Container(
+                width: width,
+                height: height,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      tint.withOpacity(0.55),
+                      Colors.white.withOpacity(0.72),
+                      tint.withOpacity(0.38),
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: Colors.white.withOpacity(0.85),
+                    width: 1.2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: tint.withOpacity(0.25),
+                      blurRadius: 12,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.ink,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Text(
+                      value,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.ink,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
-class _TrendPainter extends CustomPainter {
+// ==================== 中央营收封面主卡 ====================
+class _RevenueCoverCard extends StatelessWidget {
+  final DailyProfit profit;
+  final double enterProgress;
+
+  const _RevenueCoverCard({
+    required this.profit,
+    required this.enterProgress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = profit.up ? AppColors.profit : AppColors.loss;
+    final softColor = profit.up ? const Color(0xFFDDEBE4) : const Color(0xFFF3DDD9);
+
+    return SizedBox(
+      width: 246,
+      height: 308,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // 地面投影
+          Positioned(
+            bottom: 2,
+            child: Container(
+              width: 170,
+              height: 22,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(100),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.18),
+                    blurRadius: 22,
+                    spreadRadius: 2,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // 封面卡本体
+          Container(
+            decoration: BoxDecoration(
+              color: borderColor,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: Colors.white.withOpacity(0.35),
+                width: 1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: borderColor.withOpacity(0.24),
+                  blurRadius: 28,
+                  offset: const Offset(0, 16),
+                ),
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.12),
+                  blurRadius: 12,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 顶部胶片标识栏
+                Row(
+                  children: [
+                    Text(
+                      profit.up ? 'PROFIT / DAILY' : 'LOSS / DAILY',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.2,
+                        color: Colors.white.withOpacity(0.92),
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      profit.dateKey,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white.withOpacity(0.85),
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                // 内部艺术插画区域（呼应 Orbis 的暖色山峦/日升封面）
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        CustomPaint(
+                          painter: _CoverArtPainter(
+                            up: profit.up,
+                            seed: profit.date.day + profit.date.month * 31,
+                          ),
+                        ),
+                        // 内部叠加营收信息
+                        Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacity(0.22),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(
+                                  profit.up ? '▲ 今日盈利' : '▼ 今日回撤',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              const Spacer(),
+                              TweenAnimationBuilder<double>(
+                                key: ValueKey(profit.dateKey),
+                                tween: Tween(begin: 0, end: profit.amount),
+                                duration: const Duration(milliseconds: 650),
+                                curve: Curves.easeOutCubic,
+                                builder: (context, v, _) {
+                                  return Text(
+                                    '${v >= 0 ? '+' : '-'}¥${v.abs().toStringAsFixed(2)}',
+                                    style: const TextStyle(
+                                      fontSize: 32,
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.white,
+                                      letterSpacing: -1,
+                                      shadows: [
+                                        Shadow(
+                                          color: Colors.black26,
+                                          blurRadius: 10,
+                                          offset: Offset(0, 3),
+                                        ),
+                                      ],
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
+                                  );
+                                },
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Text(
+                                    '收益率 ${(profit.rate * 100).toStringAsFixed(2)}%',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    profit.cnDate,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white.withOpacity(0.9),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        // 高光斜纹
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    Colors.white.withOpacity(0.22),
+                                    Colors.transparent,
+                                    Colors.black.withOpacity(0.08),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: softColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        profit.assets.first.name,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withOpacity(0.88),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Text(
+                      'ORBIS LEDGER',
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.1,
+                        color: Colors.white.withOpacity(0.75),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ==================== 封面抽象插画（山峦/日升/波浪） ====================
+class _CoverArtPainter extends CustomPainter {
+  final bool up;
+  final int seed;
+  _CoverArtPainter({required this.up, required this.seed});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // 底色：暖棕/米沙（Orbis 同款大地色系）
+    final bg = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: up
+            ? const [Color(0xFF6A4B3A), Color(0xFF9B6E51), Color(0xFFC99C73)]
+            : const [Color(0xFF4A3231), Color(0xFF7A4A45), Color(0xFFB07C74)],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+    canvas.drawRect(Offset.zero & size, bg);
+
+    // 太阳/月亮圆
+    final sunCenter = Offset(size.width * 0.66, size.height * 0.36);
+    final sunPaint = Paint()..color = const Color(0xFFF3D9B1).withOpacity(0.92);
+    canvas.drawCircle(sunCenter, size.width * 0.21, sunPaint);
+
+    // 远山波浪
+    final hill1 = Path()
+      ..moveTo(0, size.height * 0.62)
+      ..quadraticBezierTo(
+          size.width * 0.32, size.height * 0.48, size.width * 0.62, size.height * 0.64)
+      ..quadraticBezierTo(
+          size.width * 0.84, size.height * 0.74, size.width, size.height * 0.58)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(
+      hill1,
+      Paint()..color = up ? const Color(0xFFB58A68) : const Color(0xFF9A6A63),
+    );
+
+    // 近山波浪
+    final hill2 = Path()
+      ..moveTo(0, size.height * 0.76)
+      ..quadraticBezierTo(
+          size.width * 0.42, size.height * 0.62, size.width * 0.78, size.height * 0.78)
+      ..quadraticBezierTo(
+          size.width * 0.9, size.height * 0.83, size.width, size.height * 0.76)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(
+      hill2,
+      Paint()..color = up ? const Color(0xFFD2A77E) : const Color(0xFFBA857B),
+    );
+
+    // 中心细阶梯纹理（呼应参考图正中间竖条）
+    final stepPaint = Paint()
+      ..color = Colors.white.withOpacity(0.22)
+      ..strokeWidth = 1.5;
+    for (var i = 0; i < 7; i++) {
+      final y = size.height * 0.68 + i * 5;
+      final halfW = (i % 3 + 1) * 8.0;
+      canvas.drawLine(
+        Offset(size.width / 2 - halfW, y),
+        Offset(size.width / 2 + halfW, y),
+        stepPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CoverArtPainter old) =>
+      old.up != up || old.seed != seed;
+}
+
+// ==================== 趋势平滑曲线 ====================
+class _SmoothTrendPainter extends CustomPainter {
   final List<double> values;
-  final Color lineColor;
-  _TrendPainter({required this.values, required this.lineColor});
+  final Color color;
+  _SmoothTrendPainter({required this.values, required this.color});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -431,245 +1319,173 @@ class _TrendPainter extends CustomPainter {
     final minV = values.reduce(math.min);
     final maxV = values.reduce(math.max);
     final range = (maxV - minV).abs() < 0.0001 ? 1.0 : (maxV - minV);
-    double yFor(double v) => size.height - ((v - minV) / range) * size.height;
-    double xFor(int i) =>
+    double x(int i) =>
         values.length == 1 ? size.width / 2 : i / (values.length - 1) * size.width;
+    double y(double v) => size.height - ((v - minV) / range) * (size.height - 16) - 8;
 
+    // 零线
     if (minV < 0 && maxV > 0) {
-      final zeroY = yFor(0);
-      final zeroPaint = Paint()
-        ..color = AppColors.neutral
-        ..strokeWidth = 1;
-      canvas.drawLine(Offset(0, zeroY), Offset(size.width, zeroY), zeroPaint);
+      final zy = y(0);
+      canvas.drawLine(
+        Offset(0, zy),
+        Offset(size.width, zy),
+        Paint()
+          ..color = AppColors.line
+          ..strokeWidth = 1,
+      );
     }
 
-    final path = Path();
-    path.moveTo(xFor(0), yFor(values[0]));
-    for (var i = 1; i < values.length; i++) {
-      path.lineTo(xFor(i), yFor(values[i]));
+    final path = Path()..moveTo(x(0), y(values[0]));
+    for (var i = 0; i < values.length - 1; i++) {
+      final x1 = x(i);
+      final y1 = y(values[i]);
+      final x2 = x(i + 1);
+      final y2 = y(values[i + 1]);
+      final cx = (x1 + x2) / 2;
+      path.cubicTo(cx, y1, cx, y2, x2, y2);
     }
 
-    final fillPath = Path.from(path)
-      ..lineTo(xFor(values.length - 1), size.height)
-      ..lineTo(xFor(0), size.height)
+    final fill = Path.from(path)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
       ..close();
-    final fillPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [lineColor.withOpacity(0.25), lineColor.withOpacity(0.02)],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
-    canvas.drawPath(fillPath, fillPaint);
 
-    final linePaint = Paint()
-      ..color = lineColor
-      ..strokeWidth = 2
+    canvas.drawPath(
+      fill,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [color.withOpacity(0.28), color.withOpacity(0.01)],
+        ).createShader(Offset.zero & size),
+    );
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..strokeWidth = 2.6
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // 末点发光圆
+    final lastX = x(values.length - 1);
+    final lastY = y(values.last);
+    canvas.drawCircle(
+      Offset(lastX, lastY),
+      6,
+      Paint()..color = color.withOpacity(0.22),
+    );
+    canvas.drawCircle(Offset(lastX, lastY), 3.2, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SmoothTrendPainter old) =>
+      old.values != values || old.color != color;
+}
+
+// ==================== 背景暖纸水印图案 ====================
+class _PaperWatermarkPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFDAD4C8).withOpacity(0.34)
       ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(path, linePaint);
-  }
+      ..strokeWidth = 1;
 
-  @override
-  bool shouldRepaint(covariant _TrendPainter old) =>
-      old.values != values || old.lineColor != lineColor;
-}
-
-class _PeriodToggle extends StatelessWidget {
-  final TrendPeriod period;
-  final ValueChanged<TrendPeriod> onChanged;
-  const _PeriodToggle({required this.period, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.neutral,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: TrendPeriod.values.map((p) {
-          final active = p == period;
-          return GestureDetector(
-            onTap: () => onChanged(p),
-            child: AnimatedContainer(
-              duration: Motion.detailSheet,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: active ? AppColors.card : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                switch (p) {
-                  TrendPeriod.week => '周',
-                  TrendPeriod.month => '月',
-                  TrendPeriod.year => '年',
-                },
-                style: TextStyle(
-                  fontSize: 12,
-                  color: active ? AppColors.textPrimary : AppColors.textSecondary,
-                ),
-              ),
+    const step = 58.0;
+    for (double y = 30; y < size.height; y += step) {
+      for (double x = 24; x < size.width; x += step) {
+        final idx = ((x + y) / step).round() % 3;
+        if (idx == 0) {
+          canvas.drawCircle(Offset(x, y), 9, paint);
+        } else if (idx == 1) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(center: Offset(x, y), width: 16, height: 12),
+              const Radius.circular(3),
             ),
+            paint,
           );
-        }).toList(),
-      ),
-    );
+        } else {
+          final p = Path()
+            ..moveTo(x - 8, y + 5)
+            ..lineTo(x, y - 7)
+            ..lineTo(x + 8, y + 5);
+          canvas.drawPath(p, paint);
+        }
+      }
+    }
   }
-}
-
-class DailyDetailSheet extends StatelessWidget {
-  final DailyProfit profit;
-  const DailyDetailSheet({super.key, required this.profit});
 
   @override
-  Widget build(BuildContext context) {
-    final color = profit.amount >= 0 ? AppColors.profit : AppColors.loss;
-    final dateStr =
-        '${profit.date.year}-${profit.date.month.toString().padLeft(2, '0')}-${profit.date.day.toString().padLeft(2, '0')}';
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(dateStr,
-                style: const TextStyle(fontSize: 16, color: AppColors.textSecondary)),
-            const SizedBox(height: 8),
-            Text(
-              '${profit.amount >= 0 ? '+' : '-'}¥${profit.amount.abs().toStringAsFixed(2)}',
-              style: TextStyle(fontSize: 32, fontWeight: FontWeight.w700, color: color),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '收益率 ${(profit.rate * 100).toStringAsFixed(2)}%',
-              style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
-            ),
-            const SizedBox(height: 20),
-            const Divider(),
-            for (final a in profit.assets)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(a.name)),
-                    Text(
-                      '${a.amount >= 0 ? '+' : ''}¥${a.amount.toStringAsFixed(2)}',
-                      style: TextStyle(
-                          color: a.amount >= 0 ? AppColors.profit : AppColors.loss),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+// ==================== 呼吸环 ====================
+class _PulsingRing extends StatefulWidget {
+  final Color color;
+  const _PulsingRing({required this.color});
+
   @override
-  State<HomePage> createState() => _HomePageState();
+  State<_PulsingRing> createState() => _PulsingRingState();
 }
 
-class _HomePageState extends State<HomePage> {
-  final provider = ProfitProvider();
-
+class _PulsingRingState extends State<_PulsingRing>
+    with SingleTickerProviderStateMixin {
+  late AnimationController ctrl;
   @override
   void initState() {
     super.initState();
-    provider.addListener(_onChange);
-    provider.load();
-  }
-
-  void _onChange() {
-    if (mounted) setState(() {});
+    ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat();
   }
 
   @override
   void dispose() {
-    provider.removeListener(_onChange);
-    provider.dispose();
+    ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: provider.load,
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (provider.loading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 40),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (provider.error != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 40),
-                  child: Center(child: Text(provider.error!)),
-                )
-              else ...[
-                TodayProfitCard(
-                  today: provider.today,
-                  monthTotal: provider.monthTotal,
-                  yesterdayAmount: provider.yesterdayAmount,
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.card,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: ProfitCalendarHeatmap(
-                    profits: provider.profits,
-                    onTap: _showDetail,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.card,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: ProfitTrendChart(profits: provider.profits),
-                ),
-              ],
-            ],
+    return AnimatedBuilder(
+      animation: ctrl,
+      builder: (context, _) {
+        return Transform.rotate(
+          angle: ctrl.value * math.pi * 2,
+          child: CustomPaint(
+            size: const Size(14, 14),
+            painter: _RingPainter(color: widget.color),
           ),
-        ),
-      ),
-    );
-  }
-
-  void _showDetail(DailyProfit p) {
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      builder: (_) => DailyDetailSheet(profit: p),
+        );
+      },
     );
   }
 }
 
-class FinanceBillApp extends StatelessWidget {
-  const FinanceBillApp({super.key});
+class _RingPainter extends CustomPainter {
+  final Color color;
+  _RingPainter({required this.color});
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: '理财账单',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(useMaterial3: true, scaffoldBackgroundColor: AppColors.background),
-      home: const HomePage(),
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = color.withOpacity(0.85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    canvas.drawArc(
+      Rect.fromLTWH(1, 1, size.width - 2, size.height - 2),
+      -math.pi * 0.6,
+      math.pi * 1.15,
+      false,
+      p,
     );
   }
+
+  @override
+  bool shouldRepaint(covariant _RingPainter old) => old.color != color;
 }
